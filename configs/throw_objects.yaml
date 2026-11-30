@@ -46,7 +46,9 @@ testing:
   # --- objects, thrown one after the other, a key press separates them --- #
   # mass and grasp_pose are required, an entry missing one of them is skipped.
   # target is optional: without it the box measured by qualisys is used for that object.
-  objects:
+  # '[]' while every entry is commented out: an empty 'objects:' is None, and rosparam
+  # refuses to load it. Remove the '[]' when an entry is uncommented.
+  objects: []
     # - name: tortino005
     #   mass: 0.05                         # [kg]
     #   grasp_pose:                       # object grasp pose
