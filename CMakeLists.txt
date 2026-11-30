@@ -14,6 +14,7 @@ find_package(catkin REQUIRED COMPONENTS
 	geometry_msgs
   visualization_msgs
   panda_controllers
+  franka_msgs
 	message_generation
 )
 

@@ -16,6 +16,7 @@
 #include <geometry_msgs/Point.h>
 #include <visualization_msgs/MarkerArray.h>
 #include "panda_controllers/desTrajEE.h"
+#include <franka_msgs/FrankaState.h>
 // #include <eigen_conversions/eigen_msg.h>
 
 // #include<tf_conversions/tf_eigen.h>
@@ -197,6 +198,54 @@ bool waitForPoses(bool need_target)
 	return ros::ok();
 }
 
+// --- robot mode, from /franka_state_controller/franka_states. ROBOT_MODE_OTHER until the
+//     first message: no motion before the robot is known to be in move mode --- //
+uint8_t robot_mode = franka_msgs::FrankaState::ROBOT_MODE_OTHER;
+bool robot_stopped = false;	// set by robotReady(): the robot left the move mode, choice 7 is aborted
+void robotModeCallback(const franka_msgs::FrankaState::ConstPtr &msg)
+{
+	robot_mode = msg->robot_mode;
+}
+
+// --- command holding pose, velocities and accelerations zero --- //
+panda_controllers::desTrajEE holdCommand(const Eigen::Affine3d &pose)
+{
+	panda_controllers::desTrajEE cmd;
+	cmd.header.stamp = ros::Time::now();
+	cmd.position.x = pose.translation()(0);
+	cmd.position.y = pose.translation()(1);
+	cmd.position.z = pose.translation()(2);
+	Eigen::Quaterniond quat(pose.linear());
+	cmd.orientation.x = quat.x();
+	cmd.orientation.y = quat.y();
+	cmd.orientation.z = quat.z();
+	cmd.orientation.w = quat.w();
+	return cmd;
+}
+
+// --- true while the robot is in move mode. Otherwise (reflex, user stop, hand guiding, no
+//     franka_states yet) it sets robot_stopped and commands the measured pose until the
+//     robot is back in move mode, so that the error recovery does not pull it back to the
+//     last commanded pose. The caller must then stop: no motion, no suction, no blow.
+//     2026-11-30: after a collision reflex the sequence went on and blew --- //
+bool robotReady(ros::Publisher &pub_command)
+{
+	ros::spinOnce();
+	if (robot_mode == franka_msgs::FrankaState::ROBOT_MODE_MOVE) return true;
+	robot_stopped = true;
+	ROS_ERROR("robot not in move mode (robot_mode %d, see franka_msgs/FrankaState): sequence "
+		"aborted, no suction and no blow. Recover the robot, it holds where it is", robot_mode);
+	ros::Rate rate(100);
+	while (ros::ok() && (robot_mode != franka_msgs::FrankaState::ROBOT_MODE_MOVE)){
+		if (has_franka_pose) pub_command.publish(holdCommand(franka_pose));
+		rate.sleep();
+		ros::spinOnce();
+	}
+	if (has_franka_pose) pub_command.publish(holdCommand(franka_pose));
+	cout<<"robot back in move mode, holding the pose"<<endl;
+	return false;
+}
+
 // --- minimum jerk cartesian motion, from the measured pose to pose_d in T seconds --- //
 bool moveToPose(ros::Publisher &pub_command, const Eigen::Affine3d &pose_d, double T)
 {
@@ -209,7 +258,7 @@ bool moveToPose(ros::Publisher &pub_command, const Eigen::Affine3d &pose_d, doub
 	if (!waitForPoses(false)){
 		return false;
 	}
-	// frozen copy: the callbacks are not served during the trajectory cycle
+	// frozen copy: robotReady() serves the callbacks during the trajectory cycle
 	const Eigen::Affine3d pose_start = firstTime ? franka_pose : franka_pose_d;
 	// firstTime = false;
 
@@ -247,6 +296,7 @@ bool moveToPose(ros::Publisher &pub_command, const Eigen::Affine3d &pose_d, doub
 
 	double t = (ros::Time::now() - start_time).toSec();
 	while ((ros::ok()) && (t <= T)) {
+		if (!robotReady(pub_command)) return false;
 		// interpolation
 		pos_t = get_q_minj(t, T, pos_start, pos_end, vel_start, vel_end, ZERO_3, ZERO_3);
 		vel_t = get_dq_minj(t, T, pos_start, pos_end, vel_start, vel_end, ZERO_3, ZERO_3);
@@ -481,6 +531,7 @@ int main(int argc, char **argv)
 	ros::Subscriber sub_target = nh_.subscribe("/qualisys/box_target/pose", 1, &targetCallback);
 	ros::Subscriber sub_franka_base = nh_.subscribe("/qualisys/mpc_franka/pose", 1, &frankaBaseCallback);
 	ros::Subscriber sub_franka = nh_.subscribe("/backstepping_controller/franka_pose", 1, &frankaCallback);
+	ros::Subscriber sub_mode = nh_.subscribe("/franka_state_controller/franka_states", 1, &robotModeCallback);
 
 	// Publishers
 	ros::Publisher pub_throw = nh_.advertise<std_msgs::Empty>("arduino/blowing_off", 1); 
@@ -647,8 +698,8 @@ int main(int argc, char **argv)
 			valve_msg.data = valve_us;
 			pub_valve.publish(valve_msg);
 
-			// --- go to throwing pose --- //
-			if (!moveToPose(pub_command, franka_pose_d, move_time)) break;
+			// --- go to throwing pose, back to the menu without throwing if the motion fails --- //
+			if (!moveToPose(pub_command, franka_pose_d, move_time)) continue;
 
 			// - throw - //
 			graspObject(pub_suct);
@@ -684,6 +735,7 @@ int main(int argc, char **argv)
 			// drop the newline left by 'cin >> choice', the first key press would eat it
 			cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
 
+			robot_stopped = false;
 			cout<<"going to the default position..."<<endl;
 			if (!moveToPose(pub_command, default_pose, move_time)) continue;
 			// the robot leaves every throw on its throwing pose: the next motion starts
@@ -736,6 +788,7 @@ int main(int argc, char **argv)
 				if (!moveToPose(pub_command, obj.grasp_pose, approach_time)) break;
 
 				// - grab it, the vacuum holds until the throw - //
+				if (!robotReady(pub_command)) break;
 				cout<<"grabbing the object..."<<endl;
 				graspObject(pub_suct);
 
@@ -752,14 +805,15 @@ int main(int argc, char **argv)
 				//   3-11 cm long: blow only once the tube points where commanded - //
 				double axis_err;
 				const ros::Time settle_start = ros::Time::now();
-				if (waitTubeAxis(throw_pose_obj, throw_angle_tol, throw_settle_timeout, axis_err)){
+				const bool settled = waitTubeAxis(throw_pose_obj, throw_angle_tol, throw_settle_timeout, axis_err);
+				if (!ros::ok() || !robotReady(pub_command)) break;
+				if (settled){
 					cout<<"tube axis within "<<axis_err<<" deg of the command after "
 						<<(ros::Time::now() - settle_start).toSec()<<" s"<<endl;
 				}else{
 					ROS_WARN("%s: tube axis still %.2f deg from the command after %.1f s, thrown anyway",
 						obj.name.c_str(), axis_err, throw_settle_timeout);
 				}
-				if (!ros::ok()) break;
 
 				// - throw - //
 				cout<<"throwing..."<<endl;
@@ -771,7 +825,7 @@ int main(int argc, char **argv)
 				if (!waitKeyPress("object thrown, press enter to continue")) break;
 			}
 			// - back to the default position, from the last throwing pose through its waypoint - //
-			if (at_throw_pose && ros::ok()){
+			if (at_throw_pose && ros::ok() && !robot_stopped){
 				cout<<"going back to the default position..."<<endl;
 				if (moveToPose(pub_command, halfwayPose(last_throw_pose.translation(), last_throw_pose, default_pose), move_time)){
 					moveToPose(pub_command, default_pose, move_time);

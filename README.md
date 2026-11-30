@@ -265,6 +265,16 @@ default pose
 -> waypoint -> default pose
 ```
 
+- **Robot stops:** the node reads `robot_mode` on `/franka_state_controller/franka_states`
+  at every cycle of every motion, before the suction and before the blow. If the robot is not
+  in move mode (collision reflex, user stop, hand guiding), the sequence is aborted: no
+  suction, no blow, no further motion. The node commands the measured pose until the robot is
+  recovered, so the recovery does not pull it back to the last commanded pose. On 2026-11-30 a
+  reflex was ignored and the tool blew 20 s later.
+- **Arm posture:** the backstepping controller pulls the redundant arm toward `null_q` in its
+  null space (`null_q`, `null_gain` in `panda_controllers/config/panda_controllers.yaml`).
+  Without it the posture depended on where the robot started, and on 2026-11-30 link 6 hit
+  `ball7cm` while going down to `ball6cm`.
 - **No default pose between the objects:** after a throw the robot waits on the throwing
   pose for the key press, then goes to the next approach pose through a waypoint. The
   default pose is low, and the trip there passed 5 cm from the rack of the balls.
