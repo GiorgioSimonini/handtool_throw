@@ -3,7 +3,7 @@
 """handtool_throw service node: answers with the parameters of one throw.
 
 The request carries the target measured FROM THE THROWING POINT and the
-measured launch energy of the object, the answer is the valve time and the
+horizontal launch energy E0 of the object, the answer is the valve time and the
 launch angle. 'optimization/energy_source' decides where the energy comes from,
 see throwing_model.py. The node never sees the throwing pose: the
 caller owns it, subtracts it before asking and builds the tool orientation out
@@ -39,6 +39,7 @@ def load_params():
     p.g = rospy.get_param('optimization/g', p.g)
     p.energy_source = rospy.get_param('optimization/energy_source', p.energy_source)
     p.used_valve_us = rospy.get_param('optimization/used_valve_us', p.used_valve_us)
+    p.energy_pitch_coeff = rospy.get_param('optimization/energy_pitch_coeff', p.energy_pitch_coeff)
     # - identified energy model - #
     p.energy_a1 = rospy.get_param('optimization/energy_a1', p.energy_a1)
     p.energy_a2 = rospy.get_param('optimization/energy_a2', p.energy_a2)
@@ -111,8 +112,9 @@ def handtool_server():
     params = load_params()
 
     if params.energy_source == 'measured':
-        rospy.loginfo("handtool_server: energy_source 'measured': theta only, energy from the "
-                      "request, valve always %d us", params.used_valve_us)
+        rospy.loginfo("handtool_server: energy_source 'measured': theta only, E0 from the "
+                      "request + %.3f m*m*g*sin(theta), valve always %d us",
+                      params.energy_pitch_coeff, params.used_valve_us)
     else:
         rospy.loginfo("handtool_server: energy_source 'valve': identified valve energy model")
     rospy.loginfo('handtool_server: valve bounds [%f, %f] s, theta bounds [%f, %f] deg',

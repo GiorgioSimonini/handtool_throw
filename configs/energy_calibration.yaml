@@ -1,0 +1,50 @@
+# Launch energy calibration: balls thrown from known tube poses, landings measured on the floor.
+# scripts/energy_calibration.py turns it into the horizontal energy E0 of each ball, the
+# 'energy' of the objects. Repeat it whenever the compressor (valve time, pressure) changes.
+#
+# Measured along the floor x only: the base axes are parallel to the floor axes and the
+# tube throws along +x, the lateral position is neglected (tube yaw <= 3 deg here).
+#
+# Tilting session, from configs/ball_throwing.txt. Valve time and supply pressure were not
+# recorded: write them below at the next session.
+
+valve_us: null                    # [us] valve opening of the session
+pressure: null                    # [bar] supply pressure of the session
+
+base_in_floor: [0.100, 0.935]     # [m] x, z of the robot base in the floor frame
+tile: 0.5                         # [m] floor tile, a landing is tiles*tile + mm/1000
+
+balls:                            # mass [kg], diameter [m]: lands with its centre one radius up
+  ball6cm: {mass: 0.085, diameter: 0.06}
+  ball7cm: {mass: 0.144, diameter: 0.07}
+  ball8cm: {mass: 0.188, diameter: 0.08}
+
+# pose: tube tip, base frame (/backstepping_controller/franka_pose), orientation [x, y, z, w].
+# The tube is the x axis of the pose, its pitch is read from the orientation.
+configurations:
+  - name: low
+    pose:
+      position: [0.3015021943963203, -0.399578817201218, 0.351275907181418]
+      orientation: [0.9999859429984101, 0.0034067973973274856, 0.0033418678919570595, 0.002310726307194387]
+    landings:
+      ball6cm: {tiles: 5, mm: [355, 355, 375, 385, 405, 410, 420, 425, 445, 460]}
+      ball7cm: {tiles: 4, mm: [400, 400, 420, 425, 440, 440, 450, 455, 465, 470]}
+      ball8cm: {tiles: 4, mm: [85, 105, 105, 105, 120, 120, 135, 145, 150, 165]}
+
+  - name: medium
+    pose:
+      position: [0.274936136108456, -0.378886817637048, 0.6639869484178256]
+      orientation: [0.926210481092935, -0.002964873533668609, 0.3758435525626798, 0.02944449414724746]
+    landings:
+      ball6cm: {tiles: 8, mm: [450, 475, 480, 495, 500, 500, 530, 555, 565, 585]}
+      ball7cm: {tiles: 7, mm: [70, 70, 80, 85, 90, 100, 100, 120, 120, 120]}
+      ball8cm: {tiles: 5, mm: [440, 455, 465, 480, 485, 490, 490, 515, 540, 550]}
+
+  - name: high
+    pose:
+      position: [0.23873216120294172, -0.3764323789556238, 0.7466280394931069]
+      orientation: [0.8139767034770079, 0.017589252965615778, 0.5805416152317009, -0.010196928997629813]
+    landings:
+      ball6cm: {tiles: 5, mm: [85, 110, 120, 120, 135, 145, 150, 160, 165, 165]}
+      ball7cm: {tiles: 4, mm: [125, 140, 150, 150, 150, 160, 160, 180, 180, 190]}
+      ball8cm: {tiles: 3, mm: [340, 390, 410, 415, 425, 435, 440, 440, 450, 475]}

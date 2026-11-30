@@ -59,8 +59,10 @@ replaces the Arduino of the tool.
 | `scripts/throwing_par.py` | ROS service node around the model |
 | `scripts/throwing_check.py` | Runs the model offline on a target, a sweep or several parameter sets |
 | `scripts/generate_sim_objects.py` | Writes the ball list of a simulated session: balls in a row, random targets |
+| `scripts/energy_calibration.py` | Horizontal launch energy E0 of each ball from the landings of a calibration session |
+| `scripts/expected_landing.py` | Live floor point a ball should reach from the current tube pose, to tune the compressor |
 | `scripts/dummy_qualisys.py` | Publishes fixed base and target poses in place of the motion capture |
-| `srv/throwing_par_srv.srv` | Request: mass, energy, target from the throwing point. Answer: valve time, theta |
+| `srv/throwing_par_srv.srv` | Request: mass, horizontal energy E0, target from the throwing point. Answer: valve time, theta |
 | `launch/handtool_throw.launch` | testing node + service, with the parameters below |
 | `launch/handtool_throw_sim.launch` | Gazebo + robot with tube + backstepping controller + `handtool_throw.launch` |
 | `launch/handtool_throw_exp.launch` | Real experiment: robot + backstepping controller + Arduino + Qualisys + `handtool_throw.launch` + `exp_throw_objects.yaml` |
@@ -73,7 +75,8 @@ replaces the Arduino of the tool.
 | `configs/throw_objects.yaml` | Default pose, motion times and object list of the sequence (choice 7) |
 | `configs/exp_throw_objects.yaml` | Balls of the real experiment (grasp poses to fill) and the aimed point of the box |
 | `configs/ball_throwing.txt` | Raw data of the ball experiments: frames and landing points |
-| `configs/ball_landing_points.yaml` | Ball experiments reduced to the tool frame: landing points, mass, launch energy |
+| `configs/ball_landing_points.yaml` | First ball experiment reduced to the tool frame: landing points, mass, launch energy at 32.8° |
+| `configs/energy_calibration.yaml` | Energy calibration session: tube poses and landings (now the tilting session) |
 | `configs/throwing_sequence*.txt` | Notes of earlier throwing tests (tennis ball, wooden ball, cubes) |
 | `notebooks/air_shot_model.ipynb`, `notebooks/throws.yaml` | Physical model of the air shot and identification of the valve energy model from vertical shots |
 
@@ -116,22 +119,26 @@ Where E comes from is decided by a single parameter, `optimization/energy_source
 
 ### `energy_source: measured` (default)
 
-- The energy is the one measured for the object. It comes with the request (`energy` field
-  of each object), and the valve is always opened for `used_valve_us`, the valve time the
-  energies were measured with.
-- theta is the only unknown, solved in closed form:
+- The request carries E0, the launch energy of the object in a horizontal throw (`energy`
+  field of each object, from [the calibration](#energy-calibration)). The valve is always
+  opened for `used_valve_us`.
+- The energy grows with the tube pitch:
 
   ```
-  tan(theta) = (v^2 -+ sqrt(v^4 - g (g R^2 - 2 h v^2))) / (g R)
+  E(theta) = E0 + energy_pitch_coeff * m * g * sin(theta)
   ```
 
-- For a target closer than the maximum range there are two solutions. The minus sign is the
-  flat throw (`branch: low`) and the plus sign the lob (`branch: high`). With `branch: any`
-  the one closer to `theta_ref_deg` is taken. A solution outside `bound_theta_deg` is
-  rejected.
+  `energy_pitch_coeff` = 0.35 m fits the tilting session (3 balls × 3 pitches) within
+  75 mm of landing. Why the push grows with the pitch is not known. With 0 the energy is
+  the same at any pitch.
+- theta is the only unknown. Over theta the distance rises up to the angle of maximum range
+  and falls after it. That angle is found on a 0.1° grid of `bound_theta_deg`, then the
+  branch is solved by bisection: below it the flat throw (`branch: low`), above it the lob
+  (`branch: high`). With `branch: any` the one closer to `theta_ref_deg` is taken. A branch
+  with no solution inside `bound_theta_deg` gives none.
 - A target beyond the maximum range is reported as out of reach, together with the maximum
-  range at that energy. A target at the maximum range within `dist_tol` is accepted with
-  the angle of maximum range.
+  range. A target at the maximum range within `dist_tol` is accepted with the angle of
+  maximum range.
 
 ### `energy_source: valve`
 
@@ -169,6 +176,7 @@ apex height, flight time, and the sensitivity of the landing point to one degree
 |---|---|
 | `energy_source` | `measured` or `valve`, see [The throwing model](#the-throwing-model) |
 | `used_valve_us` | [us] valve time of every `measured` throw (70000) |
+| `energy_pitch_coeff` | [m] growth of the `measured` energy with the pitch, see [The throwing model](#the-throwing-model). The Gazebo plugin uses it too |
 | `bound_theta_deg` | [deg] allowed launch angles |
 | `branch` | `low` (flat), `high` (lob) or `any` (closest to `theta_ref_deg`) |
 | `theta_ref_deg` | [deg] preferred launch angle |
@@ -203,7 +211,7 @@ This file is used by choice 7 and lives in the `testing` namespace:
   | `name` | no | Used in the printouts and, in simulation, as the ball model name |
   | `mass` | yes | [kg] |
   | `grasp_pose` | yes | Pose the suction cup grabs the object from |
-  | `energy` | with `energy_source: measured` | [J] measured launch energy, see `ball_landing_points.yaml` |
+  | `energy` | with `energy_source: measured` | [J] horizontal launch energy E0, see [Energy calibration](#energy-calibration) |
   | `target` | no | [m] fixed target. Without it, the box measured by qualisys is used |
   | `radius` | simulation only | [m] radius of the simulated ball, ignored by the testing node |
   | `sim_position` | simulation only | [m] centre of the resting ball, where the plugin spawns it, ignored by the testing node |
@@ -303,8 +311,8 @@ as a red disc and the object name, on the real robot too. Choice 7 publishes all
 targets of the list at its start, and adds a qualisys target when it is measured. Choices 5
 and 6 publish their single target.
 
-> With `energy_source: measured` every object needs its `energy`. Copy it from
-> `configs/ball_landing_points.yaml`. An object without one is rejected by the service.
+> With `energy_source: measured` every object needs its `energy`, the E0 printed by
+> `scripts/energy_calibration.py`. An object without one is rejected by the service.
 
 ### Ball experiment with the motion capture
 
@@ -377,15 +385,18 @@ is grabbed.
 `configs/sim_throw_objects.yaml`, the file the launch loads:
 
 ```bash
-rosrun handtool_throw generate_sim_objects.py --n 2 --seed 0
+rosrun handtool_throw generate_sim_objects.py --n 2 --seed 0 --objects configs/exp_throw_objects.yaml
 ```
 
-The script takes the five balls of `configs/ball_landing_points.yaml` (mass, measured energy,
-radius from the diameter) and writes each of them `--n` times:
+`--objects` gives the `throw_position` and the grasp orientation (of its first object). The
+default `throw_objects.yaml` has no objects, so pass a file that has some.
+
+The script takes the balls of `configs/energy_calibration.yaml` (mass, radius, and E0 with
+the `energy_pitch_coeff` of `handtool_params.yaml`) and writes each of them `--n` times:
 
 - **Row:** the balls rest in a row in front of the robot, at x = `--row-x` (0.5 m) on a
   surface at z = `--row-z` (0 m, the height of the base). They are `--spacing` (0.15 m)
-  apart along y, centred on y = 0, from the 5 cm ball on the -y side.
+  apart along y, centred on y = 0, from the smallest ball on the -y side.
 - **Grasp:** from above, with the tube pointing down (the orientation of the first object
   of `throw_objects.yaml`), and the tip `--grasp-gap` (5 mm) over the top of the ball.
 - **Targets:** each ball gets a target drawn uniformly on the floor in `--x` × `--y`
@@ -441,23 +452,30 @@ no effect in simulation.
 block of `handtool_params.yaml`. Any entry can be overridden with `--set key=value`:
 
 ```bash
-# one ball, target measured FROM THE THROWING POINT
-./scripts/throwing_check.py --mass 0.144 --energy 1.413 --target 3.0 0.0 -1.51
+# one ball (7 cm, E0 1.150 J), target measured FROM THE THROWING POINT
+./scripts/throwing_check.py --mass 0.144 --energy 1.150 --target 3.0 0.0 -1.51
 
 # the same target written in the robot base frame
-./scripts/throwing_check.py --mass 0.144 --energy 1.413 --target 3.0 0.0 -0.9 \
+./scripts/throwing_check.py --mass 0.144 --energy 1.150 --target 3.0 0.0 -0.9 \
     --from 0.0044 -0.354 0.608
 
 # table over distances: reach, angle and sensitivity of one ball
-./scripts/throwing_check.py --mass 0.235 --energy 1.156 --sweep 0.5 2.5 9 --target-z -1.51
+./scripts/throwing_check.py --mass 0.188 --energy 1.088 --sweep 1.5 2.7 7 --target-z -1.5
 
-# compare branches, or go back to the valve model
-./scripts/throwing_check.py --mass 0.144 --energy 1.413 --target 2.5 0 -1.51 \
+# compare branches, the energy without the pitch term, or go back to the valve model
+./scripts/throwing_check.py --mass 0.144 --energy 1.150 --target 2.5 0 -1.51 \
     --case "flat:branch=low" --case "lob:branch=high"
+./scripts/throwing_check.py --mass 0.144 --energy 1.150 --target 2.5 0 -1.51 \
+    --set energy_pitch_coeff=0
 ./scripts/throwing_check.py --mass 0.1 --target 2.7 0.0 -1.29 --set energy_source=valve
 ```
 
+`energy_calibration.py` turns a calibration session into the E0 of each ball, see
+[Energy calibration](#energy-calibration).
+
 ## Ball experiments
+
+### First session, one pitch
 
 Five balls were thrown 20 times each from a fixed tool pose with the valve open for
 70000 us:
@@ -489,18 +507,82 @@ Five balls were thrown 20 times each from a fixed tool pose with the valve open 
 - **Assumptions:** the base axes are parallel to the floor axes, and there is no air drag
   and no spin. So the energies are a lower bound, and the gap is largest for the light, fast
   5 and 6 cm balls.
+- **Not used by the planner anymore:** these energies are at 32.8°, and the compressor
+  setting (valve opening) has probably changed since. The tilting session below does not
+  predict them: from its fit the 6 cm ball would land 23 cm shorter and the 8 cm ball 17 cm
+  longer, the 7 cm one within 1 cm.
+
+### Tilting session, three pitches
+
+The 6, 7 and 8 cm balls were thrown 10 times each at three tube pitches, with the same
+method (raw data in `ball_throwing.txt`, reduced in `energy_calibration.yaml`):
+
+| Pose | Pitch | 6 cm, 85 g | 7 cm, 144 g | 8 cm, 188 g |
+|---|---|---|---|---|
+| low | 0.4° | 1.025 J | 1.156 J | 1.087 J |
+| medium | 44.1° | 1.241 J | 1.517 J | 1.495 J |
+| high | 71.0° | 1.246 J | 1.591 J | 1.746 J |
+
+- **The energy grows with the pitch**, more for the heavier balls. Gravity along the tube
+  would make it drop, so the push itself grows. A fixed error of the tube pitch does not
+  explain it: a constant angle offset misses by up to 23 cm.
+- **E(theta) = E0 + c·m·g·sin(theta)**, one E0 per ball and one c for all, fits within
+  75 mm of landing: c = 0.35 m, E0 = 1.010, 1.150, 1.088 J. The 6 cm ball levels off above
+  44°, which the sine does not follow.
+- **Sensitivity to the pitch:** 1° of pitch error is 0.07–0.11 J at 71°, at most 0.03 J at
+  0.4° and 44°.
+
+### Energy calibration
+
+The energies hold for one compressor setting. At the start of a session, tune the
+compressor so that the balls land where the reference energies say:
+
+```bash
+# robot and controller running, tube at the pose the balls are thrown from
+rosrun handtool_throw expected_landing.py                        # 7 cm ball, base frame
+rosrun handtool_throw expected_landing.py --floor 0.100 0.310    # also in floor tiles
+```
+
+- **What it prints, once a second:** the tube pitch, the energy at that pitch, and the
+  landing point of the ball in the base frame. With `--floor X Y` (the base position in the
+  floor frame) it also prints the point in tiles + mm, as the landings are written.
+- **Where the energy comes from:** E0 of the reference session (`--cal`, default
+  `energy_calibration.yaml`) plus the pitch term of `handtool_params.yaml`. The landing is
+  computed with the same model as the calibration: drag free, the ball centre one radius
+  above the floor.
+- **Options:** `--ball` (default `ball7cm`) and `--base-height` (default 0.935 m).
+- **How to use it:** throw a few times and regulate the compressor until the balls land
+  there. On the tilting poses the model lands the 7 cm ball within 4 cm of the measured
+  means, and one throw scatters by about 2 cm. So judge the mean of a few throws, not a
+  single one.
+
+If the compressor cannot be brought back, calibrate the new setting instead, and whenever
+the valve time or the pressure is changed on purpose:
+
+1. Set the compressor as it will be used, and write the valve time and the pressure in a
+   copy of `configs/energy_calibration.yaml`.
+2. Hold the tube at about 45°: there the energy is least sensitive to a pitch error. Write
+   the tube tip pose of `/backstepping_controller/franka_pose` in the file.
+3. Throw each ball about 10 times and write the floor x of the first contact.
+4. Run `./scripts/energy_calibration.py --cal <file>` and copy the E0 it prints into the
+   `energy` of the objects (`exp_throw_objects.yaml`).
+
+`energy_pitch_coeff` is kept from `handtool_params.yaml`. To check it, add a second pitch
+(for example about 70°): with two or more pitches the script also prints the c that fits the
+session and its landing misses, and c can be updated by hand.
 
 ## Known limitations
 
-- **Short reach with measured energy.** 32.8° is almost exactly the angle of maximum range
-  for these energies, so each ball can only be thrown up to about its experimental
-  distance.
+- **Short reach with measured energy.** The angle of maximum range is about 38° for the
+  calibrated balls, so each ball reaches only a little beyond its distance at that pitch.
+- **Only the calibrated balls.** The 5 and 9 cm balls were not in the tilting session and
+  have no E0.
 - **Flat throws cover a narrow band.** Shorter targets need either a lob (steep: up to about
   80° with `branch: any` for close targets) or a flat throw. The flat throws only cover a
   narrow band; for the 9 cm ball it is 1.74–2.0 m from the tool, the reach at theta = 0 being
   the lower end. Check that the robot can hold the tube at the angles the service answers;
   the simulation shows it.
-- **No drag anywhere.** The model, the energy identification and Gazebo are all drag-free.
+- **No drag anywhere.** The model, the energy calibration and Gazebo are all drag-free.
   They are consistent with one another, but the real light balls fall shorter at large
   angles.
 - **Steep throws far to the side.** In simulation, a throw at 82° pitch and -51° azimuth

@@ -7,7 +7,8 @@
 //   arduino/suctioning   the resting ball closest to the tube tip is attached: its centre
 //                        is held on the tip, with no contacts, until the release
 //   arduino/blowing_off  it is released: tip velocity + sqrt(2 E / m) along the tube x,
-//                        E being the measured 'energy' of the object
+//                        E = energy + c*m*g*sin(pitch), the model of the throwing service:
+//                        'energy' of the object, c = '/optimization/energy_pitch_coeff'
 // When a ball comes down to the floor its landing point is logged in the robot base
 // frame, next to its target. The floor, the shelf, the balls and the landing points are
 // published as rviz markers on 'ball_throw/markers' (visualization only).
@@ -47,7 +48,7 @@ struct Ball {
 	enum State { RESTING, HELD, FLYING, LANDED };
 	std::string name;
 	double mass = 0.0;					// [kg]
-	double energy = 0.0;				// [J] launch energy
+	double energy = 0.0;				// [J] launch energy of a horizontal throw
 	double radius = 0.0;				// [m]
 	Vector3d rest;						// [m] centre where it is spawned, robot base frame
 	bool has_target = false;
@@ -191,6 +192,10 @@ private:
 	void spawnRow(const Pose3d &base)
 	{
 		row_done_ = true;
+		if (!ros::param::get("/optimization/energy_pitch_coeff", energy_pitch_coeff_)){
+			ROS_ERROR("ball_throw: no '/optimization/energy_pitch_coeff', load handtool_params.yaml");
+			return;
+		}
 		if (!readBalls(balls_)) return;
 
 		// - shelf: top at the lowest ball bottom, footprint of the row plus a margin - //
@@ -252,15 +257,17 @@ private:
 			ROS_WARN("ball_throw: blow with no ball on the tool, nothing is thrown");
 			return;
 		}
-		const double v = std::sqrt(2.0 * held->energy / held->mass);
 		const Vector3d axis = tip.Rot().RotateVector(Vector3d::UnitX);
+		// axis.Z() is the sine of the pitch
+		const double energy = held->energy + energy_pitch_coeff_ * held->mass * 9.81 * axis.Z();
+		const double v = std::sqrt(2.0 * std::max(energy, 0.0) / held->mass);
 		held->model->SetWorldPose(Pose3d(tip.Pos(), Quaterniond::Identity));
 		held->model->SetLinearVel(tip_vel + v * axis);
 		held->model->SetAngularVel(Vector3d::Zero);
 		held->release = tip.Pos();
 		held->state = Ball::FLYING;
-		ROS_INFO("ball_throw: %s released at %.3f m/s, tube axis [%.3f, %.3f, %.3f] (pitch %.2f deg)",
-			held->name.c_str(), v, axis.X(), axis.Y(), axis.Z(),
+		ROS_INFO("ball_throw: %s released at %.3f m/s (%.3f J), tube axis [%.3f, %.3f, %.3f] (pitch %.2f deg)",
+			held->name.c_str(), v, energy, axis.X(), axis.Y(), axis.Z(),
 			std::asin(std::max(-1.0, std::min(1.0, axis.Z()))) * 180.0 / M_PI);
 	}
 
@@ -380,6 +387,7 @@ private:
 	Vector3d tip_offset_;					// [m] tube tip in the tip link frame
 	double floor_z_ = 0.0;					// [m] world height of the floor
 	double grasp_dist_ = 0.1;				// [m] farthest ball centre the suction can grab
+	double energy_pitch_coeff_ = 0.0;		// [m] launch energy growth with the pitch
 	double marker_period_ = 1.0 / 30.0;		// [s] sim time between two marker arrays
 	double last_markers_ = -1e9;
 

@@ -12,8 +12,8 @@ base frame: subtract '/testing/throw_pose' position first, or pass it with
   # one throw, target 2.7 m ahead and 1.29 m below the tool
   ./throwing_check.py --mass 0.1 --target 2.7 0.0 -1.29
 
-  # the 7 cm ball with its measured energy (energy_source: measured)
-  ./throwing_check.py --mass 0.144 --energy 1.413 --target 3.0 0.0 -1.51
+  # the 7 cm ball with its horizontal energy E0 (energy_source: measured)
+  ./throwing_check.py --mass 0.144 --energy 1.150 --target 3.0 0.0 -1.51
 
   # the same target written in the robot base frame
   ./throwing_check.py --mass 0.1 --target 3.0 0.0 -0.94 --from 0.3 -0.4 0.35
@@ -50,6 +50,7 @@ YAML_KEYS = {
     'g': ('g', float),
     'energy_source': ('energy_source', str),
     'used_valve_us': ('used_valve_us', int),
+    'energy_pitch_coeff': ('energy_pitch_coeff', float),
     'energy_a1': ('energy_a1', float),
     'energy_a2': ('energy_a2', float),
     'energy_a3': ('energy_a3', float),
@@ -137,7 +138,7 @@ def main():
     ap.add_argument('--yaml', default=DEFAULT_YAML, help='parameter file to start from')
     ap.add_argument('--mass', type=float, default=0.1, help='[kg] object mass')
     ap.add_argument('--energy', type=float, default=0.0,
-                    help="[J] measured launch energy, used when energy_source is 'measured'")
+                    help="[J] horizontal launch energy E0, used when energy_source is 'measured'")
     ap.add_argument('--target', type=float, nargs=3, default=[2.7, 0.0, -1.29],
                     metavar=('X', 'Y', 'Z'),
                     help='[m] target measured from the throwing point')
@@ -176,8 +177,10 @@ def main():
         header = 'case %s' % name if name else 'parameters of %s' % os.path.basename(args.yaml)
         print('\n=== %s ===' % header)
         if p.energy_source == 'measured':
-            print("energy_source measured (%.3f J) | branch %s | theta_ref %.1f deg | valve %d us"
-                  % (args.energy, p.branch, np.rad2deg(p.theta_ref), p.used_valve_us))
+            print("energy_source measured (E0 %.3f J, pitch coeff %.3f m) | branch %s | "
+                  "theta_ref %.1f deg | valve %d us"
+                  % (args.energy, p.energy_pitch_coeff, p.branch, np.rad2deg(p.theta_ref),
+                     p.used_valve_us))
         else:
             print('energy_source valve | free_vars %s | branch %s | valve_ref %.5f s | '
                   'theta_ref %.1f deg | w_valve %g scale %g | w_theta %g scale %.1f deg'

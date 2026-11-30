@@ -192,6 +192,8 @@ catkin_install_python(PROGRAMS
   scripts/throwing_check.py
   scripts/dummy_qualisys.py
   scripts/generate_sim_objects.py
+  scripts/energy_calibration.py
+  scripts/expected_landing.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 

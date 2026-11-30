@@ -8,10 +8,11 @@ the horizon, and the target is given as a vector from that same origin.
 The launch energy comes from ONE switch, ThrowingParams.energy_source:
   'valve'     energy(valve_dt) of the identified valve model, the optimizer moves
               the free_vars among valve time and theta (the original behaviour)
-  'measured'  energy measured per object (configs/ball_landing_points.yaml) and
-              given with the request, theta is the only unknown and is solved in
-              closed form, the valve is always opened for used_valve_us Where the
-tool actually is, and which way it has to be turned to aim, is none of this
+  'measured'  energy calibrated per object (configs/energy_calibration.yaml) and
+              given with the request as E0, the energy of a horizontal throw. The
+              energy grows with the pitch, E(theta) = E0 + energy_pitch_coeff*m*g*sin(theta),
+              theta is the only unknown, the valve is always opened for used_valve_us
+Where the tool actually is, and which way it has to be turned to aim, is none of this
 module's business: the caller places the throw (testing.cpp does it out of
 '/testing/throw_pose').
 
@@ -42,6 +43,9 @@ class ThrowingParams(object):
         self.energy_source = 'measured'
         self.used_valve_us = 70000  # [us] valve time of every 'measured' throw, the one
                                     #      the energies were measured with
+        # [m] E(theta) = E0 + energy_pitch_coeff*m*g*sin(theta), 'measured' only. Fitted on
+        #     the tilting session of configs/energy_calibration.yaml, the cause is not known
+        self.energy_pitch_coeff = 0.35
         # --- identified energy model, E(valve_dt) = a1*log_b(a2*t+a3) - (same at valve_0) --- #
         self.energy_a1 = 2.0
         self.energy_a2 = 1.0
@@ -121,9 +125,14 @@ def energy(p, valve_dt):
     return 0.0
 
 
+def launch_energy(p, m_obj, e0, theta):
+    """[J] energy of an object launched at pitch theta, e0 being the one of a horizontal throw."""
+    return e0 + p.energy_pitch_coeff * m_obj * p.g * sin(theta)
+
+
 def speed_of_energy(m_obj, e):
-    """[m/s] speed of an object of m_obj [kg] carrying e [J]."""
-    return sqrt(2.0 * e / m_obj)
+    """[m/s] speed of an object of m_obj [kg] carrying e [J], none below zero energy."""
+    return sqrt(2.0 * max(e, 0.0) / m_obj)
 
 
 def speed(p, m_obj, valve_dt):
@@ -187,7 +196,7 @@ def target_info(target):
 def check_target(p, m_obj, e_obj, target):
     """Error string, empty when the request can be served.
 
-    e_obj [J] is the measured launch energy, only read when energy_source is 'measured'.
+    e_obj [J] is the horizontal launch energy E0, only read when energy_source is 'measured'.
     """
     if not np.all(np.isfinite(target)):
         return 'target is not finite'
@@ -195,7 +204,7 @@ def check_target(p, m_obj, e_obj, target):
         return 'object mass must be positive, got {}'.format(m_obj)
     if (p.energy_source == 'measured') and ((not np.isfinite(e_obj)) or (e_obj <= 0.0)):
         return ("energy_source is 'measured' but the object energy is {} J: give the "
-                "measured launch energy of the object").format(e_obj)
+                "horizontal launch energy E0 of the object").format(e_obj)
     # a target on the vertical of the throwing point has no throwing direction
     # and its aiming azimuth would be undefined
     dist_xy = float(np.linalg.norm(np.asarray(target[0:2], dtype=float)))
@@ -254,6 +263,8 @@ class Solution(object):
         self.dist_desired, self.h = target_info(self.target)
         self.valve_dt = p.valve_ref
         self.theta = p.theta_ref
+        self.theta_apex = float('nan')  # [rad] angle of maximum range, splits the two branches
+        self.e0 = float('nan')      # [J] horizontal launch energy, 'measured' only
         self.v = 0.0                # [m/s] launch speed of the accepted throw
         # nan until a solution is accepted: a plain 0.0 reads like a real throw
         self.dist = float('nan')
@@ -275,8 +286,9 @@ class Solution(object):
 
     @property
     def branch(self):
-        apex = apex_angle(self.p, self.v, self.h)
-        return 'low' if self.theta <= apex + 1e-9 else 'high'
+        if np.isnan(self.theta_apex):
+            return '-'
+        return 'low' if self.theta <= self.theta_apex + 1e-9 else 'high'
 
     @property
     def apex(self):
@@ -285,6 +297,19 @@ class Solution(object):
     @property
     def time_of_flight(self):
         return flight_time(self.p, self.v, self.h, self.theta)
+
+    def speed_at(self, theta):
+        """[m/s] launch speed at theta: from the pitch with a 'measured' energy, from the valve time otherwise."""
+        if self.p.energy_source == 'measured':
+            return speed_of_energy(self.m_obj, launch_energy(self.p, self.m_obj, self.e0, theta))
+        return speed(self.p, self.m_obj, self.valve_dt)
+
+    def dist_at(self, theta):
+        """[m] horizontal distance at theta, -inf if the object never comes down to the target."""
+        v = self.speed_at(theta)
+        if not reaches(self.p, v, self.h, theta):
+            return -np.inf
+        return landing(self.p, v, self.h, theta)
 
     def sensitivity(self):
         """[m per 100 us, m per deg] how far the landing point moves with a small error.
@@ -295,8 +320,8 @@ class Solution(object):
         the valve time does not set the speed, its sensitivity is nan.
         """
         d_theta = np.deg2rad(1e-3)
-        fd_theta = (landing(self.p, self.v, self.h, self.theta + d_theta)
-                    - landing(self.p, self.v, self.h, self.theta - d_theta)) / (2 * d_theta)
+        fd_theta = (self.dist_at(self.theta + d_theta)
+                    - self.dist_at(self.theta - d_theta)) / (2 * d_theta)
         fd_valve = float('nan')
         if self.p.energy_source == 'valve':
             d_valve = 1e-6
@@ -312,7 +337,8 @@ class Solution(object):
         if self.p.energy_source == 'valve':
             moved = 'free: %s' % ','.join(self.p.free_vars)
         else:
-            moved = 'measured energy, free: theta'
+            moved = 'measured energy E0 %.3f J + %.3f m*m*g*sin(theta), free: theta' % (
+                self.e0, self.p.energy_pitch_coeff)
         lines.append('throw %s   (%s, branch: %s)'
                      % ('SOLVED' if self.success else 'FAILED', moved, self.p.branch))
         lines.append('  target      : [%.3f, %.3f, %.3f] m from the throwing point, mass %.3f kg'
@@ -337,58 +363,75 @@ class Solution(object):
 def solve(p, m_obj, e_obj, target):
     """Finds the throw that lands on the target.
 
-    e_obj [J] is the measured launch energy of the object, only used when
-    energy_source is 'measured': this is the one place the switch is read.
+    e_obj [J] is the horizontal launch energy E0 of the object, only used when
+    energy_source is 'measured'. Here the switch picks the solver, Solution.speed_at()
+    the speed model that goes with it.
     """
     if p.energy_source == 'measured':
         return _solve_measured(p, m_obj, e_obj, target)
     return _solve_valve(p, m_obj, target)
 
 
-def _solve_measured(p, m_obj, e_obj, target):
-    """Theta only, the speed is fixed by the measured energy.
+def _bisect(f, value, a, b):
+    """x between a and b where f crosses value, f(a) <= value <= f(b), a > b allowed."""
+    for _ in range(60):
+        mid = 0.5 * (a + b)
+        if f(mid) < value:
+            a = mid
+        else:
+            b = mid
+    return 0.5 * (a + b)
 
-    Closed form of the drag free trajectory through the target (R ahead, h below):
-        tan(theta) = (v^2 -+ sqrt(v^4 - g (g R^2 - 2 h v^2))) / (g R)
-    minus is the flat throw ('low' branch), plus the lob ('high' branch).
+
+def _solve_measured(p, m_obj, e0, target):
+    """Theta only, the speed follows the pitch: E(theta) = E0 + c*m*g*sin(theta).
+
+    Over theta the distance rises up to the angle of maximum range and falls after it:
+    the flat ('low') and the lobbed ('high') branch. That angle is found on a 0.1 deg
+    grid of bound_theta, then the branch is solved by bisection, monotonic on each side.
     """
     sol_out = Solution(p, m_obj, target)
     sol_out.valve_dt = p.used_valve_us * 1e-6
-    sol_out.v = speed_of_energy(m_obj, e_obj)
-    v, g = sol_out.v, p.g
-    R, h = sol_out.dist_desired, sol_out.h
+    sol_out.e0 = float(e0)
+    R = sol_out.dist_desired
 
-    disc = v ** 4 - g * (g * R ** 2 - 2.0 * h * v ** 2)
-    if disc < 0.0:
+    lo, hi = p.bound_theta
+    grid = np.linspace(lo, hi, max(int(round(np.rad2deg(hi - lo) * 10)), 1) + 1)
+    dist = [sol_out.dist_at(t) for t in grid]
+    k = int(np.argmax(dist))
+    sol_out.theta_apex = float(grid[k])
+
+    if dist[k] < R:
         # beyond the maximum range: the apex angle gets the closest, accepted within dist_tol
-        candidates = [apex_angle(p, v, h)]
-    elif p.branch == 'low':
-        candidates = [atan2(v * v - sqrt(disc), g * R)]
-    elif p.branch == 'high':
-        candidates = [atan2(v * v + sqrt(disc), g * R)]
+        candidates = [grid[k]]
     else:
-        # the one closest to theta_ref, what the cost of the valve solver prefers too
-        candidates = sorted([atan2(v * v - sqrt(disc), g * R), atan2(v * v + sqrt(disc), g * R)],
-                            key=lambda t: abs(t - p.theta_ref))
-    inside = [t for t in candidates if p.bound_theta[0] <= t <= p.bound_theta[1]]
-    if not inside:
-        sol_out.reason = ('the launch angles that hit the target (%s deg) are outside '
-                          'bound_theta [%.1f, %.1f] deg on the %s branch'
-                          % (', '.join('%.2f' % np.rad2deg(t) for t in candidates),
-                             np.rad2deg(p.bound_theta[0]), np.rad2deg(p.bound_theta[1]),
-                             p.branch))
+        # a branch has a solution inside the bounds if its far end falls short of R
+        low = _bisect(sol_out.dist_at, R, lo, grid[k]) if dist[0] <= R else None
+        high = _bisect(sol_out.dist_at, R, hi, grid[k]) if dist[-1] <= R else None
+        if p.branch == 'low':
+            candidates = [low]
+        elif p.branch == 'high':
+            candidates = [high]
+        else:
+            # the one closest to theta_ref, what the cost of the valve solver prefers too
+            candidates = sorted([low, high], key=lambda t: np.inf if t is None else abs(t - p.theta_ref))
+        candidates = [t for t in candidates if t is not None]
+    if not candidates:
+        sol_out.reason = ('no launch angle inside bound_theta [%.1f, %.1f] deg hits the target on '
+                          'the %s branch' % (np.rad2deg(lo), np.rad2deg(hi), p.branch))
         return sol_out
 
-    sol_out.theta = float(inside[0])
-    sol_out.dist = landing(p, v, h, sol_out.theta)
+    sol_out.theta = float(candidates[0])
+    sol_out.v = sol_out.speed_at(sol_out.theta)
+    sol_out.dist = sol_out.dist_at(sol_out.theta)
     sol_out.miss = abs(sol_out.dist - R)
     sol_out.obj = 0.0
-    sol_out.n_feasible = len(inside)
+    sol_out.n_feasible = len(candidates)
     sol_out.n_starts = len(candidates)
     sol_out.success = sol_out.miss <= p.dist_tol
     sol_out.reason = '' if sol_out.success else (
-        'target out of reach: %.3f m away with %.3f m/s (%.3f J), the maximum range at this '
-        'energy is %.3f m' % (R, v, e_obj, sol_out.dist))
+        'target out of reach: %.3f m away, the maximum range is %.3f m at %.2f deg (%.3f J)'
+        % (R, sol_out.dist, np.rad2deg(sol_out.theta), sol_out.energy))
     return sol_out
 
 
@@ -453,5 +496,6 @@ def _solve_valve(p, m_obj, target):
     sol_out.valve_dt = float(x[0])
     sol_out.theta = float(x[1])
     sol_out.v = speed(p, m_obj, sol_out.valve_dt)
+    sol_out.theta_apex = apex_angle(p, sol_out.v, h)
     sol_out.dist = landing(p, sol_out.v, h, sol_out.theta)
     return sol_out

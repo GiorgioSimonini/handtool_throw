@@ -98,7 +98,7 @@ Eigen::Affine3d throw_pose;
 struct Object {
 	string name;					// only used in the printouts
 	double m_obj;					// [kg] mass, sent to the throwing parameters service
-	double e_obj;					// [J] measured launch energy, sent to the service. Needed
+	double e_obj;					// [J] horizontal launch energy E0, sent to the service. Needed
 									//     only when optimization/energy_source is 'measured'
 	Eigen::Affine3d grasp_pose;		// pose the suction cup grabs the object from
 	bool has_target;				// true: the yaml carries a target, qualisys is not needed
@@ -144,7 +144,7 @@ bool loadObjects(ros::NodeHandle &nh, vector<Object> &objects)
 			ROS_ERROR("objects[%d] (%s): 'mass' missing, malformed or not positive, skipped", i, obj.name.c_str());
 			continue;
 		}
-		// - measured launch energy, optional: the service rejects the object if it needs it - //
+		// - horizontal launch energy E0, optional: the service rejects the object if it needs it - //
 		if (item.hasMember("energy") && ((!getDouble(item["energy"], obj.e_obj)) || (obj.e_obj <= 0.0))){
 			ROS_ERROR("objects[%d] (%s): 'energy' malformed or not positive, skipped", i, obj.name.c_str());
 			continue;
@@ -678,7 +678,7 @@ int main(int argc, char **argv)
 			throwObject(pub_throw);
 		}else if (choice == 5){
 			// --- get parameters for handtool throwing --- //
-			cout << "insert object weight, launch energy and target x, y, z positions (m_obj energy x y z):" << endl;
+			cout << "insert object weight, horizontal launch energy E0 and target x, y, z positions (m_obj E0 x y z):" << endl;
 			double m_obj, e_obj;
 			geometry_msgs::Point target_req;
 			cin >> m_obj;
@@ -697,7 +697,7 @@ int main(int argc, char **argv)
 		}else if (choice == 6){
 			// --- Complete throwing cycle --- //
 			// - get mass of object - //
-			cout<<"insert object weight and launch energy (m_obj energy): "<<endl;
+			cout<<"insert object weight and horizontal launch energy E0 (m_obj E0): "<<endl;
 			double m_obj, e_obj;
 			cin >> m_obj;
 			cin >> e_obj;

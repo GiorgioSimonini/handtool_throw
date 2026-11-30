@@ -11,6 +11,8 @@
 # launch_speed / energy: drag-free projectile from the tool origin at pitch_deg, landing with the
 #   ball centre one radius above the floor; computed per throw from the horizontal range, then averaged.
 #   energy = 1/2 m v^2 (translational only; spin and air drag are neglected).
+# NOT the 'energy' of the objects: that is the horizontal E0 of configs/energy_calibration.yaml.
+#   These energies are at pitch_deg, and the compressor setting may have changed since.
 
 pitch_deg: 32.80          # angle of the tool x axis above the horizontal
 tool_height: 1543.3       # tool above the floor
