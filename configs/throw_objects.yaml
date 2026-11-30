@@ -39,7 +39,7 @@ testing:
   #     blow waits until the measured tube axis is within throw_angle_tol of the command.
   #     On 2026-11-24 a fixed 2 s wait left it 6.5-8 deg short, and the lobs landed
   #     0.7-1.05 m long. After throw_settle_timeout it throws anyway, with a warning --- #
-  throw_angle_tol: 1.0                  # [deg] ~0.1 m of landing on the steepest lobs
+  throw_angle_tol: 0.2                  # [deg] 1° -> ~0.1 m of landing on the steepest lobs
   throw_settle_timeout: 10.0            # [s]
 
 

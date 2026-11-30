@@ -275,6 +275,10 @@ default pose
   null space (`null_q`, `null_gain` in `panda_controllers/config/panda_controllers.yaml`).
   Without it the posture depended on where the robot started, and on 2026-11-30 link 6 hit
   `ball7cm` while going down to `ball6cm`.
+- **Motions start from the last commanded pose**, not from the measured one: starting from
+  the measured pose stepped the command by the error at rest at every new motion. The first
+  motion starts from the measured pose. Do not command the controller from another node
+  while this one runs: the next motion would start from the stale pose and jump.
 - **No default pose between the objects:** after a throw the robot waits on the throwing
   pose for the key press, then goes to the next approach pose through a waypoint. The
   default pose is low, and the trip there passed 5 cm from the rack of the balls.

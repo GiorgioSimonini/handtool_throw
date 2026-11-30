@@ -51,6 +51,11 @@ std_msgs::UInt8 regulator_msg;
 geometry_msgs::Point target;
 Eigen::Affine3d franka_pose;	// measured robot pose
 Eigen::Affine3d franka_pose_d;	// desired throwing pose, from the handtool service
+// last pose this node commanded, the next motion starts from it: starting from the measured
+// pose stepped the command by the error at rest. Assumes no other node commands the
+// controller while this one runs, a stale pose would make the robot jump to it
+Eigen::Affine3d pose_cmd;
+bool has_pose_cmd = false;	// false: nothing commanded yet, the first motion starts from the measured pose
 
 Eigen::Vector3d franka_pos_qualisys;
 Eigen::Quaterniond franka_quat_qualisys;
@@ -237,30 +242,39 @@ bool robotReady(ros::Publisher &pub_command)
 		"aborted, no suction and no blow. Recover the robot, it holds where it is", robot_mode);
 	ros::Rate rate(100);
 	while (ros::ok() && (robot_mode != franka_msgs::FrankaState::ROBOT_MODE_MOVE)){
-		if (has_franka_pose) pub_command.publish(holdCommand(franka_pose));
+		if (has_franka_pose){
+			pub_command.publish(holdCommand(franka_pose));
+			pose_cmd = franka_pose;
+			has_pose_cmd = true;
+		}
 		rate.sleep();
 		ros::spinOnce();
 	}
-	if (has_franka_pose) pub_command.publish(holdCommand(franka_pose));
+	if (has_franka_pose){
+		pub_command.publish(holdCommand(franka_pose));
+		pose_cmd = franka_pose;
+		has_pose_cmd = true;
+	}
 	cout<<"robot back in move mode, holding the pose"<<endl;
 	return false;
 }
 
-// --- minimum jerk cartesian motion, from the measured pose to pose_d in T seconds --- //
+// --- minimum jerk cartesian motion, from the last commanded pose (the measured one for the
+//     first motion) to pose_d in T seconds --- //
 bool moveToPose(ros::Publisher &pub_command, const Eigen::Affine3d &pose_d, double T)
 {
-	static bool firstTime = true;
 	if (T <= 0.0){
 		ROS_ERROR("motion duration must be positive, got %f s", T);
 		return false;
 	}
-	// the motion starts from where the robot is now, ask for a fresh measure
-	if (!waitForPoses(false)){
-		return false;
+	// nothing commanded yet: start from where the robot is, ask for a fresh measure
+	if (!has_pose_cmd){
+		if (!waitForPoses(false)) return false;
+		pose_cmd = franka_pose;
+		has_pose_cmd = true;
 	}
-	// frozen copy: robotReady() serves the callbacks during the trajectory cycle
-	const Eigen::Affine3d pose_start = firstTime ? franka_pose : franka_pose_d;
-	// firstTime = false;
+	// frozen copy: pose_cmd changes along the trajectory
+	const Eigen::Affine3d pose_start = pose_cmd;
 
 	// - declarations - //
 	Eigen::VectorXd pos_start(3), pos_end(3), theta_start(1), theta_end(1);
@@ -271,7 +285,7 @@ bool moveToPose(ros::Publisher &pub_command, const Eigen::Affine3d &pose_d, doub
 	Eigen::Quaterniond franka_quat;
 
 	// - common parts - //
-	// from the measured pose to the desired one
+	// from the start pose to the desired one
 	pos_start << pose_start.translation();
 	pos_end << pose_d.translation();
 	Eigen::Matrix3d franka_rot = pose_start.linear().transpose() * pose_d.linear();
@@ -280,6 +294,10 @@ bool moveToPose(ros::Publisher &pub_command, const Eigen::Affine3d &pose_d, doub
 	Eigen::AngleAxisd franka_angleAxis(franka_rot);
 	double franka_angle = franka_angleAxis.angle();
 	Eigen::Vector3d franka_axis = franka_angleAxis.axis();
+	// the same axis in the base frame, the one of the commanded angular velocity and
+	// acceleration. 2026-11-30: they used the start frame one, ~70 deg off on the tube flips,
+	// and the tube lagged up to 37 deg mid-motion
+	const Eigen::Vector3d franka_axis_base = pose_start.linear() * franka_axis;
 	theta_start << 0.0;
 	theta_end << franka_angle;
 
@@ -320,19 +338,21 @@ bool moveToPose(ros::Publisher &pub_command, const Eigen::Affine3d &pose_d, doub
 		cmd.velocity.x = vel_t(0);
 		cmd.velocity.y = vel_t(1);
 		cmd.velocity.z = vel_t(2);
-		cmd.ang_vel.x = franka_axis(0)*dtheta_t(0);
-		cmd.ang_vel.y = franka_axis(1)*dtheta_t(0);
-		cmd.ang_vel.z = franka_axis(2)*dtheta_t(0);
+		cmd.ang_vel.x = franka_axis_base(0)*dtheta_t(0);
+		cmd.ang_vel.y = franka_axis_base(1)*dtheta_t(0);
+		cmd.ang_vel.z = franka_axis_base(2)*dtheta_t(0);
 		// accelerations
 		cmd.acceleration.x = acc_t(0);
 		cmd.acceleration.y = acc_t(1);
 		cmd.acceleration.z = acc_t(2);
-		cmd.ang_acc.x = franka_axis(0)*ddtheta_t(0);
-		cmd.ang_acc.y = franka_axis(1)*ddtheta_t(0);
-		cmd.ang_acc.z = franka_axis(2)*ddtheta_t(0);
+		cmd.ang_acc.x = franka_axis_base(0)*ddtheta_t(0);
+		cmd.ang_acc.y = franka_axis_base(1)*ddtheta_t(0);
+		cmd.ang_acc.z = franka_axis_base(2)*ddtheta_t(0);
 
 		// publish message
 		pub_command.publish(cmd);
+		pose_cmd.translation() = pos_t;
+		pose_cmd.linear() = franka_quat.toRotationMatrix();
 		rate.sleep();
 		// update time
 		t = (ros::Time::now() - start_time).toSec();
