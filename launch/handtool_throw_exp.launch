@@ -11,7 +11,7 @@
 	<arg name="robot_ip"     default="172.16.0.104" />
 	<arg name="exp_objects"  default="$(find handtool_throw)/configs/exp_throw_objects.yaml" />
 	<arg name="rviz"         default="false" doc="robot and the measured targets" />
-	<arg name="rosbag"       default="true" doc="record throwing data" />
+	<arg name="rosbag"       default="false" doc="record throwing data" />
 	<!-- one message per throw (handtool_throw/throw_record) and the hand-tool commands, all
 	     event topics. Not the robot state, the controller command or the qualisys poses: they run
 	     at 100-1000 Hz, and what a throw needs of them is already in /throw_record -->

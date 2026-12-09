@@ -25,7 +25,7 @@ testing:
 
   # the whole object list is thrown this many times, always in the order below:
   # 6, 7, 8, 6, 7, 8, ... The box is measured again before every throw.
-  iterations: 30
+  iterations: 35
 
   # energy: horizontal launch energy E0 of scripts/energy_calibration.py (tilting session),
   # run it again after every calibration session. An object without grasp_pose is
