@@ -43,6 +43,9 @@ testing:
   throw_settle_timeout: 10.0            # [s]
 
 
+  # --- the whole object list is thrown this many times, in the same order --- #
+  iterations: 1
+
   # --- objects, thrown one after the other, a key press separates them --- #
   # mass and grasp_pose are required, an entry missing one of them is skipped.
   # target is optional: without it the box measured by qualisys is used for that object.

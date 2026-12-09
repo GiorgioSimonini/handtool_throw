@@ -12,7 +12,11 @@
 	<arg name="exp_objects"  default="$(find handtool_throw)/configs/exp_throw_objects.yaml" />
 	<arg name="rviz"         default="false" doc="robot and the measured targets" />
 	<arg name="rosbag"       default="true" doc="record throwing data" />
-	<arg name="topics_name"  default="/diagnostics" doc="recorded topics" />
+	<!-- one message per throw (handtool_throw/throw_record) and the hand-tool commands, all
+	     event topics. Not the robot state, the controller command or the qualisys poses: they run
+	     at 100-1000 Hz, and what a throw needs of them is already in /throw_record -->
+	<arg name="topics_name"  default="/throw_record /arduino/suctioning /arduino/blowing_off /arduino/valve /arduino/duty_cycle"
+		 doc="recorded topics" />
 
 	<!-- robot and backstepping controller -->
 	<include file="$(find panda_controllers)/launch/backstepping_controller.launch">
@@ -33,5 +37,8 @@
 	<node pkg="rviz" type="rviz" name="rviz" if="$(arg rviz)"
 		  args="-f panda_link0 -d $(find handtool_throw)/rviz/ball_throw.rviz" />
 	
-	<node name="throw_long_run" pkg="rosbag" type="record" if="$(arg rosbag)" args="$(arg topics_name)" output="screen"/>
+	<!-- into handtool_ws/bags, throws_<date>.bag: ~/.ros is not mounted in the container and
+	     goes with it -->
+	<node name="throw_long_run" pkg="rosbag" type="record" if="$(arg rosbag)"
+		  args="-o $(find handtool_throw)/../../bags/throws $(arg topics_name)" output="screen"/>
 </launch>

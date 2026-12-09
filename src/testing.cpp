@@ -9,6 +9,7 @@
 #include <vector>
 #include <xmlrpcpp/XmlRpcValue.h>
 #include "handtool_throw/throwing_par_srv.h"
+#include "handtool_throw/throw_record.h"
 #include "handtool_throw/yaml_helpers.h"
 
 // #include <tf/transform_broadcaster.h>
@@ -62,6 +63,9 @@ Eigen::Quaterniond franka_quat_qualisys;
 // [m] point the ball aims at, in the frame of the 'box_target' body: the box can be moved
 // and turned, the point follows it. '/testing/box_target_offset', zero = the body origin
 Eigen::Vector3d box_target_offset(0.0, 0.0, 0.0);
+// raw qualisys poses the last target was computed from, kept for /throw_record
+geometry_msgs::Pose base_qualisys_used;
+geometry_msgs::Pose box_qualisys_used;
 
 double pre_suct_time = 2.0;
 double suct_time = 0.5;
@@ -82,6 +86,9 @@ double throw_angle_tol = 1.0;						// [deg] tube axis error accepted at the blow
 double throw_settle_timeout = 10.0;					// [s] longest wait for it on the throwing pose
 Eigen::Vector3d throw_position(0.0, 0.0, 0.0);		// [m] base frame, throwing point of every object
 bool has_throw_position = false;					// false: the yaml does not carry one, choice 7 is disabled
+// [m] c of E(theta) = E0 + c*m*g*sin(theta). The planner uses it, this node only copies it
+// into /throw_record: the bag does not keep the parameters. NaN: not on the server
+double energy_pitch_coeff = std::numeric_limits<double>::quiet_NaN();
 
 // --- '/testing/throw_pose'. THIS NODE OWNS THE THROWING POINT: the parameters service
 //     solves a planar problem around the origin, so the throwing point is subtracted from
@@ -210,6 +217,20 @@ bool robot_stopped = false;	// set by robotReady(): the robot left the move mode
 void robotModeCallback(const franka_msgs::FrankaState::ConstPtr &msg)
 {
 	robot_mode = msg->robot_mode;
+}
+
+geometry_msgs::Pose poseMsg(const Eigen::Affine3d &pose)
+{
+	geometry_msgs::Pose msg;
+	msg.position.x = pose.translation()(0);
+	msg.position.y = pose.translation()(1);
+	msg.position.z = pose.translation()(2);
+	Eigen::Quaterniond quat(pose.linear());
+	msg.orientation.x = quat.x();
+	msg.orientation.y = quat.y();
+	msg.orientation.z = quat.z();
+	msg.orientation.w = quat.w();
+	return msg;
 }
 
 // --- command holding pose, velocities and accelerations zero --- //
@@ -366,7 +387,8 @@ bool moveToPose(ros::Publisher &pub_command, const Eigen::Affine3d &pose_d, doub
 //     measured from the throwing point: this is the only place where the two frames meet --- //
 bool getThrowingPar(ros::ServiceClient &handtool_client, double m_obj, double e_obj,
 					const geometry_msgs::Point &target_req, const Eigen::Vector3d &throw_pos,
-					int &valve_us_out, Eigen::Affine3d &pose_d_out)
+					int &valve_us_out, Eigen::Affine3d &pose_d_out,
+					double &theta_out, double &azimuth_out)
 {
 	// - the throw leaves from throw_pos, everything the service sees is relative to it - //
 	Eigen::Vector3d target_rel = Eigen::Vector3d(target_req.x, target_req.y, target_req.z)
@@ -392,6 +414,8 @@ bool getThrowingPar(ros::ServiceClient &handtool_client, double m_obj, double e_
 	// angle over the horizon, the aiming azimuth is ours and comes from the same vector
 	double theta = srv.response.result_theta;
 	double azimuth = atan2(target_rel(1), target_rel(0));
+	theta_out = theta;
+	azimuth_out = azimuth;
 
 	// - aim = reference orientation, tilted up by theta, then turned to the azimuth.
 	//   throw_pose.linear() holds the tube horizontal along +x, so it only decides the roll
@@ -560,6 +584,8 @@ int main(int argc, char **argv)
 	ros::Publisher pub_valve = nh_.advertise<std_msgs::UInt32>("arduino/valve", 1);
 	ros::Publisher pub_command = nh_.advertise<panda_controllers::desTrajEE>("/backstepping_controller/command_cartesian", 1);
 	ros::Publisher pub_targets = nh_.advertise<visualization_msgs::MarkerArray>("throw_targets", 1, true);
+	// one message per throw of choice 7, for the rosbag of the experiment
+	ros::Publisher pub_record = nh_.advertise<handtool_throw::throw_record>("throw_record", 10);
 	// handtool service
 	ros::ServiceClient handtool_client = nh_.serviceClient<handtool_throw::throwing_par_srv>("handtool_throw_service");
 	// parameters from yaml
@@ -615,6 +641,9 @@ int main(int argc, char **argv)
 	}
 	if (!nh_.getParam("/testing/throw_settle_timeout", throw_settle_timeout)) {
 		ROS_WARN("Failed to get param '/testing/throw_settle_timeout', keeping %.1f s", throw_settle_timeout);
+	}
+	if (!nh_.getParam("/optimization/energy_pitch_coeff", energy_pitch_coeff)) {
+		ROS_WARN("Failed to get param '/optimization/energy_pitch_coeff', /throw_record will carry NaN");
 	}
 	// - pose the object is thrown from, the built in one is kept if the yaml has none - //
 	XmlRpc::XmlRpcValue throw_pose_par;
@@ -689,7 +718,8 @@ int main(int argc, char **argv)
 			// the solution is printed by the helper, nothing else to do here
 			int valve_opt;
 			Eigen::Affine3d pose_opt;
-			getThrowingPar(handtool_client, m_obj, e_obj, target_req, throw_pose.translation(), valve_opt, pose_opt);
+			double theta_opt, azimuth_opt;
+			getThrowingPar(handtool_client, m_obj, e_obj, target_req, throw_pose.translation(), valve_opt, pose_opt, theta_opt, azimuth_opt);
 			vector<visualization_msgs::Marker> markers;
 			addTargetMarker(markers, "target", target_req);
 			publishTargetMarkers(pub_targets, markers);
@@ -710,7 +740,8 @@ int main(int argc, char **argv)
 			vector<visualization_msgs::Marker> markers;
 			addTargetMarker(markers, "target", target);
 			publishTargetMarkers(pub_targets, markers);
-			if (!getThrowingPar(handtool_client, m_obj, e_obj, target, throw_pose.translation(), valve_us, franka_pose_d)){
+			double theta_d, azimuth_d;
+			if (!getThrowingPar(handtool_client, m_obj, e_obj, target, throw_pose.translation(), valve_us, franka_pose_d, theta_d, azimuth_d)){
 				ROS_ERROR("no throwing parameters, no command is sent");
 				continue;
 			}
@@ -744,6 +775,13 @@ int main(int argc, char **argv)
 			// re-read the list at every run, the yaml can be reloaded with rosparam meanwhile
 			vector<Object> objects;
 			if (!loadObjects(nh_, objects)) continue;
+			// the whole list is thrown 'iterations' times, always in the order of the yaml
+			int iterations = 1;
+			nh_.getParam("/testing/iterations", iterations);
+			if (iterations < 1){
+				ROS_ERROR("'/testing/iterations' is %d, it must be at least 1", iterations);
+				continue;
+			}
 
 			// - the targets known in advance on rviz, the measured ones are added when known - //
 			vector<visualization_msgs::Marker> target_markers;
@@ -763,10 +801,23 @@ int main(int argc, char **argv)
 			bool at_throw_pose = false;
 			Eigen::Affine3d last_throw_pose;
 
-			for (size_t i = 0; (i < objects.size()) && ros::ok(); i++){
+			// one flat loop over iterations x objects: a 'break' still aborts the whole run
+			const size_t n_throws = iterations * objects.size();
+			for (size_t n = 0; (n < n_throws) && ros::ok(); n++){
+				const size_t i = n % objects.size();
+				const int iteration = n / objects.size() + 1;
 				const Object &obj = objects[i];
-				cout<<"--- object "<<(i+1)<<"/"<<objects.size()<<": "<<obj.name
-					<<" (mass "<<obj.m_obj<<" kg, energy "<<obj.e_obj<<" J) ---"<<endl;
+				cout<<"--- iteration "<<iteration<<"/"<<iterations<<", object "<<(i+1)<<"/"<<objects.size()
+					<<": "<<obj.name<<" (mass "<<obj.m_obj<<" kg, energy "<<obj.e_obj<<" J) ---"<<endl;
+
+				// what /throw_record keeps of this throw, filled along the way and published at the blow
+				handtool_throw::throw_record record;
+				record.iteration = iteration;
+				record.object_index = i + 1;
+				record.object_name = obj.name;
+				record.mass = obj.m_obj;
+				record.energy = obj.e_obj;
+				record.energy_pitch_coeff = energy_pitch_coeff;
 
 				// - target: the one of the yaml, or the measured one if the yaml has none - //
 				geometry_msgs::Point target_obj;
@@ -776,6 +827,12 @@ int main(int argc, char **argv)
 					cout<<"no target in the yaml, waiting for the qualisys poses..."<<endl;
 					if (!waitForPoses(true)) break;
 					target_obj = target;	// filled by targetCallback, robot base frame
+					record.target_from_qualisys = true;
+					record.base_qualisys = base_qualisys_used;
+					record.box_qualisys = box_qualisys_used;
+					record.box_target_offset.x = box_target_offset(0);
+					record.box_target_offset.y = box_target_offset(1);
+					record.box_target_offset.z = box_target_offset(2);
 					addTargetMarker(target_markers, obj.name, target_obj);
 					publishTargetMarkers(pub_targets, target_markers);
 				}
@@ -784,7 +841,8 @@ int main(int argc, char **argv)
 				// - throwing parameters first: a failure must not leave the object grabbed - //
 				int valve_obj;
 				Eigen::Affine3d throw_pose_obj;
-				if (!getThrowingPar(handtool_client, obj.m_obj, obj.e_obj, target_obj, throw_position, valve_obj, throw_pose_obj)){
+				double theta_obj, azimuth_obj;
+				if (!getThrowingPar(handtool_client, obj.m_obj, obj.e_obj, target_obj, throw_position, valve_obj, throw_pose_obj, theta_obj, azimuth_obj)){
 					ROS_ERROR("%s: no throwing parameters, object skipped", obj.name.c_str());
 					continue;
 				}
@@ -826,10 +884,10 @@ int main(int argc, char **argv)
 				double axis_err;
 				const ros::Time settle_start = ros::Time::now();
 				const bool settled = waitTubeAxis(throw_pose_obj, throw_angle_tol, throw_settle_timeout, axis_err);
+				const double settle_time = (ros::Time::now() - settle_start).toSec();
 				if (!ros::ok() || !robotReady(pub_command)) break;
 				if (settled){
-					cout<<"tube axis within "<<axis_err<<" deg of the command after "
-						<<(ros::Time::now() - settle_start).toSec()<<" s"<<endl;
+					cout<<"tube axis within "<<axis_err<<" deg of the command after "<<settle_time<<" s"<<endl;
 				}else{
 					ROS_WARN("%s: tube axis still %.2f deg from the command after %.1f s, thrown anyway",
 						obj.name.c_str(), axis_err, throw_settle_timeout);
@@ -837,7 +895,18 @@ int main(int argc, char **argv)
 
 				// - throw - //
 				cout<<"throwing..."<<endl;
+				// the measured pose is the last one waitTubeAxis and robotReady spun in
+				record.header.stamp = ros::Time::now();
+				record.target = target_obj;
+				record.valve_us = valve_obj;
+				record.theta = theta_obj;
+				record.azimuth = azimuth_obj;
+				record.pose_cmd = poseMsg(throw_pose_obj);
+				record.pose_measured = poseMsg(franka_pose);
+				record.settled = settled;
+				record.settle_time = settle_time;
 				throwObject(pub_throw);
+				pub_record.publish(record);
 				at_throw_pose = true;
 				last_throw_pose = throw_pose_obj;
 
@@ -901,6 +970,15 @@ void targetCallback(const geometry_msgs::PoseStamped::ConstPtr &msg)
 	target.x = p_rel(0);
 	target.y = p_rel(1);
 	target.z = p_rel(2);
+	// the measure this target comes from, for /throw_record
+	base_qualisys_used.position.x = franka_pos_qualisys(0);
+	base_qualisys_used.position.y = franka_pos_qualisys(1);
+	base_qualisys_used.position.z = franka_pos_qualisys(2);
+	base_qualisys_used.orientation.x = franka_quat_qualisys.x();
+	base_qualisys_used.orientation.y = franka_quat_qualisys.y();
+	base_qualisys_used.orientation.z = franka_quat_qualisys.z();
+	base_qualisys_used.orientation.w = franka_quat_qualisys.w();
+	box_qualisys_used = msg->pose;
 
 	has_target_pose = true;
 

@@ -63,9 +63,10 @@ replaces the Arduino of the tool.
 | `scripts/expected_landing.py` | Live floor point a ball should reach from the current tube pose, to tune the compressor |
 | `scripts/dummy_qualisys.py` | Publishes fixed base and target poses in place of the motion capture |
 | `srv/throwing_par_srv.srv` | Request: mass, horizontal energy E0, target from the throwing point. Answer: valve time, theta |
+| `msg/throw_record.msg` | One throw of choice 7, published on `/throw_record` at the blow and recorded by the experiment launch |
 | `launch/handtool_throw.launch` | testing node + service, with the parameters below |
 | `launch/handtool_throw_sim.launch` | Gazebo + robot with tube + backstepping controller + `handtool_throw.launch` |
-| `launch/handtool_throw_exp.launch` | Real experiment: robot + backstepping controller + Arduino + Qualisys + `handtool_throw.launch` + `exp_throw_objects.yaml` |
+| `launch/handtool_throw_exp.launch` | Real experiment: robot + backstepping controller + Arduino + Qualisys + `handtool_throw.launch` + `exp_throw_objects.yaml` + rosbag of the throws |
 | `launch/run_arduino.launch` | rosserial node of the tool Arduino on `/dev/ttyACM0` |
 | `launch/dummy_qualisys.launch` | `dummy_qualisys.py` with `configs/dummy_qualisys_params.yaml` |
 | `urdf/panda_with_tube.urdf.xacro`, `urdf/tube.xacro` | Panda from `franka_description` with the tube bolted on the flange |
@@ -201,6 +202,8 @@ This file is used by choice 7 and lives in the `testing` namespace:
   and back, under the tip, and a low throwing point also folds the elbow (q4) and the wrist
   (q6) to their limits.
 - `move_time`, `approach_time`: [s] durations of the long and short motions.
+- `iterations`: how many times the whole `objects` list is thrown, always in the same order
+  (default 1). Iteration and object index are printed and go into `/throw_record`.
 - `throw_angle_tol` [deg], `throw_settle_timeout` [s]: on the throwing pose the blow waits
   until the measured tube axis is within `throw_angle_tol` of the commanded one. After
   `throw_settle_timeout` it throws anyway, with a warning that gives the remaining error.
@@ -322,10 +325,11 @@ and 6 publish their single target.
 - the Arduino;
 - Qualisys;
 - the testing node and the service;
-- RViz, with `rviz:=true`.
+- RViz, with `rviz:=true`;
+- `rosbag record` of the throws, on by default (`rosbag:=false` to skip it).
 
 It loads `configs/exp_throw_objects.yaml` after `throw_objects.yaml`, so only the object
-list, `box_target_offset` and `throw_position` are replaced. The default pose and the
+list, `box_target_offset`, `throw_position` and `iterations` are replaced. The default pose and the
 motion times stay as they are.
 
 ```bash
@@ -368,6 +372,28 @@ It prints the target, publishes it to RViz, and asks the service for the angle. 
 sequence then continues exactly as in simulation: grasp, waypoint, throw from
 `throw_position`. If the box is out of reach, the object is skipped before it
 is grabbed.
+
+**What is recorded.** At every blow of choice 7 the testing node publishes one
+`handtool_throw/throw_record` on `/throw_record` (fields and units in
+`msg/throw_record.msg`):
+
+- iteration and object index, name, mass, E0 and `energy_pitch_coeff` (the bag does not keep
+  the parameters), valve time;
+- the aimed target in the base frame and, for a qualisys target, the raw `mpc_franka` and
+  `box_target` poses it was computed from, with `box_target_offset`;
+- the launch angle answered by the planner, the azimuth, the commanded throwing pose and the
+  measured pose (`/backstepping_controller/franka_pose`) at the blow;
+- whether the tube settled within `throw_angle_tol`, and how long the wait was.
+
+The launch records `/throw_record` and the hand-tool commands (`/arduino/...`), all event
+topics: a session of throws stays at a few kB. The robot state, the controller command and the
+qualisys poses run at 100-1000 Hz and are left out; add them to `topics_name` only for a
+debugging session. The bag is written to `handtool_ws/bags/throws_<date>.bag`: `~/.ros` is
+not mounted in the container and is lost with it.
+
+```bash
+rostopic echo -b <bag> -p /throw_record > throws.csv   # one row per throw
+```
 
 ## Running in simulation
 

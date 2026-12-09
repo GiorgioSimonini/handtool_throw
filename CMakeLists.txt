@@ -55,11 +55,10 @@ find_package(gazebo REQUIRED)
 ##   * add every package in MSG_DEP_SET to generate_messages(DEPENDENCIES ...)
 
 ## Generate messages in the 'msg' folder
-# add_message_files(
-#   FILES
-#   Message1.msg
-#   Message2.msg
-# )
+add_message_files(
+  FILES
+  throw_record.msg
+)
 
 ## Generate services in the 'srv' folder
 add_service_files(
@@ -145,7 +144,7 @@ link_directories(${GAZEBO_LIBRARY_DIRS})
 ## The recommended prefix ensures that target names across packages don't collide
 # add_executable(${PROJECT_NAME}_node src/handtool_throw_node.cpp)
 add_executable(testing src/testing.cpp)
-# the srv header must be generated before testing.cpp is compiled
+# the msg and srv headers must be generated before testing.cpp is compiled
 add_dependencies(testing ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
 
 ## Rename C++ executable without prefix
